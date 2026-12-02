@@ -678,12 +678,12 @@ with tab_tca:
     st.plotly_chart(fig_tern, use_container_width=True)
 
 # ==============================================================================
-# TAB 3: ML BIAS CORRECTION EVALUATION (Q1 JOURNAL STANDARD)
+# TAB 3: ML BIAS CORRECTION EVALUATION (PDF "Reporting Synthesis")
 # ==============================================================================
 with tab_ml:
     st.markdown("### 🤖 Machine Learning Bias Correction Performance")
-    st.write("Evaluating continuous error decomposition, distributional fidelity, and physical consistency of ML-calibrated satellite precipitation against in-situ gauges.")
-    
+    st.write("Continuous error decomposition, categorical detection skill, and distributional/spatial fidelity per the hydrometeorological validation guide.")
+
     @st.cache_data(ttl=3600)
     def load_ml_data():
         ml_parquet = project_root / "outputs" / "processed" / "sarawak_ML_corrected.parquet"
@@ -697,315 +697,260 @@ with tab_ml:
         gc.collect()
 
     if df_ml.empty:
-        st.error("⚠️ `sarawak_ML_corrected.parquet` not found. Please run `05_ml_bias_correction.ipynb` first.")
-        st.stop()
-    
-    # ✅ DEBUG CHECK: Ensure required columns actually exist in the parquet
-    required_cols = ['Gauge_Observed', 'P_merged_hier', 'P_corrected']
-    missing_cols = [col for col in required_cols if col not in df_ml.columns]
-    if missing_cols:
-        st.error(f"⚠️ Missing required columns in parquet: {missing_cols}.")
-        st.write("Available columns in your file:", list(df_ml.columns))
+        st.error("⚠️ `sarawak_ML_corrected.parquet` not found. Run `05_ml_bias_correction.ipynb`.")
         st.stop()
 
-    # Filter to valid rows
+    required_cols = ['Gauge_Observed', 'P_merged_hier', 'P_corrected']
+    missing = [c for c in required_cols if c not in df_ml.columns]
+    if missing:
+        st.error(f"⚠️ Missing columns in parquet: {missing}. Available: {list(df_ml.columns)}")
+        st.stop()
+
     valid_ml = df_ml.dropna(subset=required_cols).copy()
 
-    if len(valid_ml) < 50:
-        st.warning(f"⚠️ Insufficient valid data for ML evaluation plots. Found only {len(valid_ml)} valid rows after dropping NaNs. Please check your `sarawak_ML_corrected.parquet` data quality.")
-        st.write("Sample of loaded data:", valid_ml.head())
-
-    # ✅ FIX #1: The parquet stores only the WINNING model's correction (no 'model_used' column).
-    HAS_MODEL_COL = 'model_used' in valid_ml.columns
-
-    # ✅ FIX #2: Pick the best model by SORTING the leaderboard.
+    # ---- pick best model (sorted leaderboard) ----
     if not leaderboard.empty and 'Composite_Score' in leaderboard.columns:
-        lb_sorted = leaderboard.sort_values('Composite_Score', ascending=False)
-        best_model = str(lb_sorted.iloc[0]['ML_Model'])
-    elif not leaderboard.empty and 'ML_Model' in leaderboard.columns:
-        best_model = str(leaderboard.iloc[0]['ML_Model'])
+        best_model = str(leaderboard.sort_values('Composite_Score', ascending=False).iloc[0]['ML_Model'])
     else:
         best_model = 'ML-Corrected'
 
-    def get_model_slice(df, model_name):
-        return df[df['model_used'] == model_name] if HAS_MODEL_COL else df
+    # ======================================================================
+    # 1. KGE DECOMPOSITION + RMSE + RBias  (PDF item 1, continuous part)
+    # ======================================================================
+    st.markdown(f"#### 📊 1. Continuous Error Decomposition — Best Model: **{best_model}**")
+    paired = valid_ml[['Gauge_Observed', 'P_corrected']].dropna()
+    g, c = paired['Gauge_Observed'], paired['P_corrected']
+    r = float(np.corrcoef(g, c)[0, 1]); alpha = float(np.std(c)/np.std(g)); beta = float(np.mean(c)/np.mean(g))
+    kge = 1 - np.sqrt((r-1)**2 + (alpha-1)**2 + (beta-1)**2)
+    rmse = float(np.sqrt(np.mean((c-g)**2))); rbias = float((np.mean(c)-np.mean(g))/np.mean(g)*100)
+
+    cm = st.columns(6)
+    cm[0].metric("KGE", f"{kge:.3f}", help="1.0 = perfect")
+    cm[1].metric("r", f"{r:.3f}", help="Correlation component")
+    cm[2].metric("α", f"{alpha:.3f}", help="Variability ratio (σc/σg)")
+    cm[3].metric("β", f"{beta:.3f}", help="Bias ratio (μc/μg)")
+    cm[4].metric("RMSE", f"{rmse:.2f} mm")
+    cm[5].metric("RBias", f"{rbias:+.1f}%", delta_color="inverse")
+
+    # ======================================================================
+    # 2. CATEGORICAL DETECTION SKILL (PDF item 1, categorical part)
+    # ======================================================================
+    st.markdown("#### 🎯 2. Categorical Rain-Detection Skill (POD · FAR · CSI · HSS)")
+    st.caption("Computed at the 1.0 mm/day threshold and the gauge 95th percentile. POD↑, FAR↓, CSI↑, HSS↑ = better.")
+
+    def categorical(obs, sim, thr):
+        o = obs >= thr; s = sim >= thr
+        hits = int((o & s).sum()); fa = int((~o & s).sum())
+        miss = int((o & ~s).sum()); cn = int((~o & ~s).sum())
+        pod = hits/(hits+miss) if (hits+miss) else np.nan
+        far = fa/(hits+fa) if (hits+fa) else np.nan
+        csi = hits/(hits+fa+miss) if (hits+fa+miss) else np.nan
+        den = (hits+miss)*(miss+cn)+(hits+fa)*(fa+cn)
+        hss = 2*(hits*cn - fa*miss)/den if den else np.nan
+        return pod, far, csi, hss
+
+    p95 = float(np.nanpercentile(valid_ml['Gauge_Observed'], 95))
+    cat_products = {
+        'CHIRPS (Raw)': 'precip_chirps', 'PERSIANN-CDR (Raw)': 'precip_persiann',
+        'ERA5-Land (Raw)': 'precip_era5_land', 'Raw TCA (Hier)': 'P_merged_hier',
+        'ML-Corrected': 'P_corrected'
+    }
+    rows = []
+    for label, col in cat_products.items():
+        if col not in valid_ml.columns: continue
+        sub = valid_ml[['Gauge_Observed', col]].dropna()
+        o, s = sub['Gauge_Observed'].values, sub[col].values
+        for tname, thr in [('1.0 mm', 1.0), (f'P95 ({p95:.0f} mm)', p95)]:
+            pod, far, csi, hss = categorical(o, s, thr)
+            rows.append({'Product': label, 'Threshold': tname,
+                         'POD': round(pod,3), 'FAR': round(far,3),
+                         'CSI': round(csi,3), 'HSS': round(hss,3)})
+    st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
 
     st.markdown("---")
 
-    # ==========================================================================
-    # 1. TOP-LEVEL METRIC DECOMPOSITION (KGE Components)
-    # ==========================================================================
-    st.markdown(f"#### 📊 1. Aggregate Performance Metrics (Best Model: {best_model})")
-    if not HAS_MODEL_COL:
-        st.caption("ℹ️ The corrected parquet stores a single `P_corrected` column produced by the winning model. Aggregate metrics below describe that best model; the leaderboard table holds the per-model comparison.")
-
-    ml_slice = get_model_slice(valid_ml, best_model)
-    paired = ml_slice[['Gauge_Observed', 'P_corrected']].dropna()
-
-    if len(paired) < 2:
-        st.warning("Insufficient paired Gauge/P_corrected records to compute aggregate metrics.")
-    else:
-        gauge = paired['Gauge_Observed']
-        best_corrected = paired['P_corrected']
-
-        r_kge = np.corrcoef(gauge, best_corrected)[0, 1]
-        alpha = np.std(best_corrected) / np.std(gauge)
-        beta = np.mean(best_corrected) / np.mean(gauge)
-        kge = 1 - np.sqrt((r_kge - 1)**2 + (alpha - 1)**2 + (beta - 1)**2)
-        rmse = np.sqrt(np.mean((best_corrected - gauge)**2))
-        rbias = (np.mean(best_corrected) - np.mean(gauge)) / np.mean(gauge) * 100
-
-        col_m1, col_m2, col_m3, col_m4, col_m5 = st.columns(5)
-        col_m1.metric("KGE", f"{kge:.3f}", help="Kling-Gupta Efficiency (1.0 = perfect)")
-        col_m2.metric("Correlation (r)", f"{r_kge:.3f}", help="Linear correlation")
-        col_m3.metric("Variability (α)", f"{alpha:.3f}", help="Ratio of std dev (1.0 = perfect)")
-        col_m4.metric("Relative Bias (β)", f"{beta:.3f}", help="Ratio of means (1.0 = perfect)")
-        col_m5.metric("RMSE", f"{rmse:.2f} mm", f"{rbias:+.1f}% Bias", delta_color="inverse" if rbias > 0 else "normal")
-
-    st.markdown("---")
-
-    # ==========================================================================
-    # 2. VISUAL A & B: Distributional Fidelity & Error Decomposition
-    # ==========================================================================
-    st.markdown("#### 📈 2. Distributional Fidelity & Error Decomposition")
-    
+    # ======================================================================
+    # 3. FIGURE-1 DIAGNOSTICS (PDF item 2)
+    # ======================================================================
+    st.markdown("#### 📈 3. Figure-1 Diagnostics: Distributional & Spatial Fidelity")
     if len(valid_ml) >= 50:
-        sample_size = min(20000, len(valid_ml))
-        df_sample = valid_ml.sample(sample_size, random_state=42)
-        
-        col_a1, col_a2 = st.columns(2)
-        
-        with col_a1:
+        samp = valid_ml.sample(min(20000, len(valid_ml)), random_state=42)
+
+        colA, colB = st.columns(2)
+        with colA:
             st.markdown("**A. Log-Scale 2D Density Scatter**")
-            st.caption("Hexagonal binning reveals data density. The 1:1 line represents perfect agreement.")
-            
-            fig_density = go.Figure()
-            max_val = max(float(df_sample['Gauge_Observed'].max()), float(df_sample['P_corrected'].max()))
-            if max_val > 0:
-                fig_density.add_trace(go.Scatter(x=[0, max_val], y=[0, max_val], mode='lines', line=dict(color='red', dash='dash', width=2), name='1:1 Perfect'))
-                fig_density.add_trace(go.Histogram2dContour(
-                    x=df_sample['Gauge_Observed'], y=df_sample['P_corrected'],
-                    colorscale='Blues', showscale=True,
-                    colorbar=dict(title="Density", x=1.05),
-                    name='ML Calibrated Density'
-                ))
-                fig_density.update_layout(
-                    height=400,
-                    xaxis=dict(title="In-Situ Gauge (mm)", type="log", range=[-1, 3] if max_val > 10 else None),
-                    yaxis=dict(title="ML Calibrated (mm)", type="log", range=[-1, 3] if max_val > 10 else None),
-                    margin=dict(l=0, r=0, t=0, b=0)
-                )
-            else:
-                fig_density.add_annotation(text="No valid data to plot.", showarrow=False)
-            st.plotly_chart(fig_density, use_container_width=True)
+            fig_d = go.Figure()
+            mx = max(float(samp['Gauge_Observed'].max()), float(samp['P_corrected'].max()))
+            fig_d.add_trace(go.Scatter(x=[0,mx], y=[0,mx], mode='lines', name='1:1',
+                                       line=dict(color='red', dash='dash', width=2)))
+            fig_d.add_trace(go.Histogram2dContour(x=samp['Gauge_Observed'], y=samp['P_corrected'],
+                                                  colorscale='Blues', name='ML Calibrated',
+                                                  colorbar=dict(title="Density", x=1.05)))
+            fig_d.update_layout(height=400, plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)',
+                                font=dict(color='white'),
+                                xaxis=dict(title="Gauge (mm)", type='log', gridcolor='rgba(255,255,255,0.1)'),
+                                yaxis=dict(title="ML Calibrated (mm)", type='log', gridcolor='rgba(255,255,255,0.1)'))
+            st.plotly_chart(fig_d, use_container_width=True)
 
-        with col_a2:
+        with colB:
             st.markdown("**B. Intensity-Regime Residual Boxplots**")
-            st.caption("Residuals (Calibrated − Gauge) stratified by rainfall intensity.")
-            
-            def get_regime(x):
-                if x < 1: return 'Trace (<1 mm)'
-                elif x < 5: return 'Light (1-5 mm)'
-                elif x < 20: return 'Moderate (5-20 mm)'
-                else: return 'Heavy (>20 mm)'
-                
-            df_sample['Regime'] = df_sample['Gauge_Observed'].apply(get_regime)
-            df_sample['Residual_Calibrated'] = df_sample['P_corrected'] - df_sample['Gauge_Observed']
-            df_sample['Residual_Raw'] = df_sample['P_merged_hier'] - df_sample['Gauge_Observed']
-            
-            df_box_melt = pd.melt(
-                df_sample, 
-                id_vars=['Regime'], 
-                value_vars=['Residual_Raw', 'Residual_Calibrated'],
-                var_name='Model', value_name='Residual (mm)'
-            )
-            df_box_melt['Model'] = df_box_melt['Model'].map({'Residual_Raw': 'Raw TCA', 'Residual_Calibrated': 'ML Calibrated'})
-            
-            regime_order = ['Trace (<1 mm)', 'Light (1-5 mm)', 'Moderate (5-20 mm)', 'Heavy (>20 mm)']
-            
-            fig_box = px.box(
-                df_box_melt, x='Regime', y='Residual (mm)', color='Model',
-                category_orders={'Regime': regime_order},
-                color_discrete_map={'Raw TCA': '#ef553b', 'ML Calibrated': '#00cc96'},
-                points=False
-            )
-            fig_box.add_hline(y=0, line_dash="dash", line_color="black", line_width=1.5)
-            fig_box.update_layout(
-                height=400,
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-                margin=dict(l=0, r=0, t=0, b=0)
-            )
-            st.plotly_chart(fig_box, use_container_width=True)
-    else:
-        st.info("⚠️ Insufficient data to render distributional fidelity plots (requires ≥ 50 valid rows).")
+            def regime(x):
+                if x < 1: return 'Trace (<1)'
+                if x < 5: return 'Light (1-5)'
+                if x < 20: return 'Moderate (5-20)'
+                return 'Heavy (>20)'
+            samp = samp.copy()
+            samp['Regime'] = samp['Gauge_Observed'].apply(regime)
+            samp['ML'] = samp['P_corrected'] - samp['Gauge_Observed']
+            samp['Raw'] = samp['P_merged_hier'] - samp['Gauge_Observed']
+            bm = pd.melt(samp, id_vars=['Regime'], value_vars=['Raw','ML'], var_name='Model', value_name='Residual')
+            bm['Model'] = bm['Model'].map({'Raw':'Raw TCA','ML':'ML Calibrated'})
+            fig_b = px.box(bm, x='Regime', y='Residual', color='Model',
+                           category_orders={'Regime':['Trace (<1)','Light (1-5)','Moderate (5-20)','Heavy (>20)']},
+                           color_discrete_map={'Raw TCA':'#ef553b','ML Calibrated':'#00cc96'}, points=False)
+            fig_b.add_hline(y=0, line_dash='dash', line_color='white')
+            fig_b.update_layout(height=400, plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)',
+                                font=dict(color='white'), legend=dict(orientation='h', y=1.02, x=1))
+            st.plotly_chart(fig_b, use_container_width=True)
 
-    st.markdown("---")
+        colC, colD = st.columns(2)
+        with colC:
+            st.markdown("**C. Upper-Tail ECDF**")
+            ec = valid_ml[['Gauge_Observed','P_merged_hier','P_corrected']].sample(min(30000,len(valid_ml)), random_state=42)
+            fig_e = px.ecdf(ec.melt(var_name='Product', value_name='Precipitation (mm)'),
+                            x='Precipitation (mm)', color='Product',
+                            color_discrete_map={'Gauge_Observed':'#d62728','P_merged_hier':'#ef553b','P_corrected':'#00cc96'})
+            fig_e.update_layout(height=400, plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)',
+                                font=dict(color='white'), xaxis=dict(type='log'),
+                                legend=dict(orientation='h', y=1.02, x=1))
+            st.plotly_chart(fig_e, use_container_width=True)
 
-    # ==========================================================================
-    # 3. VISUAL C & D: Upper-Tail ECDF & Station-Level KGE vs Elevation
-    # ==========================================================================
-    if len(valid_ml) >= 50:
-        col_c1, col_d1 = st.columns(2)
-        
-        with col_c1:
-            st.markdown("**C. Upper-Tail Empirical CDF (ECDF)**")
-            st.caption("Compares the cumulative distribution of rainfall.")
-            
-            df_ecdf = valid_ml[['Gauge_Observed', 'P_merged_hier', 'P_corrected']].sample(min(30000, len(valid_ml)), random_state=42)
-            
-            fig_ecdf = px.ecdf(
-                df_ecdf.melt(var_name='Product', value_name='Precipitation (mm)'),
-                x='Precipitation (mm)', color='Product',
-                color_discrete_map={'Gauge_Observed': '#d62728', 'P_merged_hier': '#ef553b', 'P_corrected': '#00cc96'},
-                labels={'Product': 'Data Source'}
-            )
-            fig_ecdf.update_layout(
-                height=400,
-                xaxis=dict(title="Precipitation (mm)", type="log"),
-                yaxis=dict(title="Cumulative Probability"),
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
-            )
-            st.plotly_chart(fig_ecdf, use_container_width=True)
-
-        with col_d1:
-            st.markdown("**D. Station-Level KGE vs. Elevation Gradient**")
-            st.caption("Evaluates spatial generalization. A flat trendline indicates successful bias correction across zones.")
-            
-            station_kge = []
-            for stn_id, group in valid_ml.groupby('station_id'):
-                if len(group) < 50: continue
-                g = group['Gauge_Observed']
-                c = group['P_corrected']
-                r = np.corrcoef(g, c)[0, 1]
-                a = np.std(c) / np.std(g)
-                b = np.mean(c) / np.mean(g)
-                k = 1 - np.sqrt((r - 1)**2 + (a - 1)**2 + (b - 1)**2)
-                
-                elev = float(group['elev_m'].iloc[0]) if 'elev_m' in group.columns else 0.0
-                station_kge.append({'station_id': stn_id, 'Elevation (m)': elev, 'KGE': float(k)})
-                
-            df_kge = pd.DataFrame(station_kge)
-            
-            if len(df_kge) > 1:
-                # ✅ FIX: Manual OLS trendline to completely avoid 'statsmodels' dependency crash
-                coeffs = np.polyfit(df_kge['Elevation (m)'], df_kge['KGE'], 1)
-                trend_x = np.array([df_kge['Elevation (m)'].min(), df_kge['Elevation (m)'].max()])
-                trend_y = np.polyval(coeffs, trend_x)
-                
-                fig_kge = px.scatter(
-                    df_kge, x='Elevation (m)', y='KGE', 
-                    marginal_x="histogram",
-                    labels={'KGE': 'Station-Level KGE'}
-                )
-                # Add the manual trendline
-                fig_kge.add_trace(go.Scatter(
-                    x=trend_x, y=trend_y, mode='lines', name='OLS Trendline',
-                    line=dict(color='red', dash='dash', width=2)
-                ))
-                fig_kge.update_layout(
-                    height=400,
-                    xaxis=dict(title="Station Elevation (m)"),
-                    yaxis=dict(title="KGE", range=[-0.5, 1.0])
-                )
+        with colD:
+            st.markdown("**D. Station KGE vs Elevation**")
+            sk = []
+            for sid, grp in valid_ml.groupby('station_id'):
+                if len(grp) < 50: continue
+                gg, cc = grp['Gauge_Observed'], grp['P_corrected']
+                rr = np.corrcoef(gg, cc)[0,1]; aa = np.std(cc)/np.std(gg); bb = np.mean(cc)/np.mean(gg)
+                sk.append({'Elevation (m)': float(grp['elev_m'].iloc[0]),
+                           'KGE': float(1-np.sqrt((rr-1)**2+(aa-1)**2+(bb-1)**2))})
+            dfk = pd.DataFrame(sk)
+            if len(dfk) > 1:
+                coef = np.polyfit(dfk['Elevation (m)'], dfk['KGE'], 1)
+                tx = np.array([dfk['Elevation (m)'].min(), dfk['Elevation (m)'].max()])
+                ty = np.polyval(coef, tx)
+                fig_k = px.scatter(dfk, x='Elevation (m)', y='KGE', marginal_x='histogram')
+                fig_k.add_trace(go.Scatter(x=tx, y=ty, mode='lines', name='OLS',
+                                           line=dict(color='red', dash='dash', width=2)))
             else:
-                fig_kge = go.Figure()
-                fig_kge.add_annotation(text="Insufficient station data (need ≥50 months per station) to plot KGE vs Elevation.", showarrow=False)
-                
-            st.plotly_chart(fig_kge, use_container_width=True)
+                fig_k = go.Figure(); fig_k.add_annotation(text="Insufficient station data.", showarrow=False)
+            fig_k.update_layout(height=400, plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)',
+                                font=dict(color='white'), yaxis=dict(range=[-0.5,1.0]))
+            st.plotly_chart(fig_k, use_container_width=True)
     else:
-        st.info("⚠️ Insufficient data to render ECDF and KGE plots.")
+        st.info("⚠️ Not enough valid rows for Figure-1 diagnostics.")
 
     st.markdown("---")
 
-    # ==========================================================================
-    # 4. VISUAL E: Polar Taylor Diagram
-    # ==========================================================================
-    st.markdown("#### 📐 3. Unified Taylor Diagram")
-    st.caption("Summarizes centered RMSE, standard deviation, and Pearson correlation on a single polar plot.")
-    
-    all_taylor_products = {
-        'precip_chirps': 'CHIRPS (Raw)', 'precip_persiann': 'PERSIANN-CDR (Raw)', 'precip_era5_land': 'ERA5-Land (Raw)',
-        'P_merged_global': 'P_merged (Global)', 'P_merged_hier': 'P_merged (Hierarchical)', 'P_corrected': 'ML-Corrected'
-    }
-    
-    df_taylor = get_model_slice(valid_ml, best_model).copy()
-    obs = df_taylor['Gauge_Observed']
-    obs_std = float(np.std(obs))
-    
-    product_defs = {
-        'precip_chirps': {'label': 'CHIRPS', 'symbol': 'circle-open', 'color': '#1f77b4'},
-        'precip_persiann': {'label': 'PERSIANN-CDR', 'symbol': 'square-open', 'color': '#ff7f0e'},
-        'precip_era5_land': {'label': 'ERA5-Land', 'symbol': 'diamond-open', 'color': '#2ca02c'},
-        'P_merged_hier': {'label': 'Raw TCA', 'symbol': 'triangle-down-open', 'color': '#9467bd'},
-        'P_corrected': {'label': 'ML-Corrected', 'symbol': 'star', 'color': '#d62728'}
-    }
-    
-    taylor_df = pd.DataFrame()
-    for col_key in ['precip_chirps', 'precip_persiann', 'precip_era5_land', 'P_merged_hier', 'P_corrected']:
-        if col_key not in df_taylor.columns: continue
-        info = product_defs[col_key]
-        est = df_taylor[col_key].dropna()
-        obs_aligned = df_taylor.loc[est.index, 'Gauge_Observed'].dropna()
-        common_idx = est.index.intersection(obs_aligned.index)
-        if len(common_idx) < 10: continue
-        
-        est = est.loc[common_idx]
-        obs_v = obs_aligned.loc[common_idx]
-        
-        r = float(np.corrcoef(obs_v, est)[0, 1])
-        std_norm = float(np.std(est) / obs_std)
-        rmsd = float(np.sqrt(np.mean((est - obs_v)**2)) / obs_std)
-        
-        taylor_df = pd.concat([taylor_df, pd.DataFrame([{'Product': info['label'], 'R': r, 'Std': std_norm, 'RMSD': rmsd, 'Color': info['color'], 'Symbol': info['symbol']}])], ignore_index=True)
-    
-    if not taylor_df.empty:
-        fig_taylor = go.Figure()
-        rmsd_color, corr_color, std_color, grid_color = '#006400', '#2F4F4F', '#4B0082', '#696969'
-        max_std = max(float(taylor_df['Std'].max()), 1.5) * 1.2
-        theta = np.linspace(0, np.pi/2, 100)
-        
-        for rmsd_val in [0.5, 1.0, 1.5]:
-            if rmsd_val < max_std * 1.5:
-                x_arc = 1 + rmsd_val * np.cos(np.pi - theta)
-                y_arc = rmsd_val * np.sin(np.pi - theta)
-                mask = (x_arc >= 0) & (x_arc <= max_std) & (y_arc >= 0) & (y_arc <= max_std)
-                fig_taylor.add_trace(go.Scatter(x=x_arc[mask], y=y_arc[mask], mode='lines', line=dict(color=rmsd_color, dash='dash', width=1.5), name=f'RMSD={rmsd_val}', showlegend=False))
-                label_theta = np.pi / 4
-                fig_taylor.add_annotation(x=1 + rmsd_val * np.cos(np.pi - label_theta), y=rmsd_val * np.sin(np.pi - label_theta), text=f'{rmsd_val}', showarrow=False, font=dict(size=10, color=rmsd_color), textangle=45, xanchor='center', yanchor='middle', bgcolor='rgba(255,255,255,0.9)', borderpad=2)
-        
-        for r_val in [0.5, 0.7, 0.8, 0.9, 0.95, 0.99]:
-            angle = np.arccos(r_val)
-            fig_taylor.add_trace(go.Scatter(x=[0, max_std * np.cos(angle)], y=[0, max_std * np.sin(angle)], mode='lines', line=dict(color=corr_color, width=1.5, dash='dash'), showlegend=False))
-            fig_taylor.add_annotation(x=max_std * 0.92 * np.cos(angle), y=max_std * 0.92 * np.sin(angle), text=f'{r_val}', showarrow=False, font=dict(size=10, color='#000000'), textangle=np.degrees(angle) - 90)
-        
-        for std_val in [0.5, 1.0, 1.5]:
-            if std_val <= max_std:
-                theta_circle = np.linspace(0, np.pi/2, 100)
-                fig_taylor.add_trace(go.Scatter(x=std_val * np.cos(theta_circle), y=std_val * np.sin(theta_circle), mode='lines', line=dict(color=std_color, width=1.5, dash='dot'), showlegend=False))
-        
-        fig_taylor.add_trace(go.Scatter(x=[1], y=[0], mode='markers+text', marker=dict(size=14, color='red', symbol='star'), name='Reference (Perfect)', text=['Reference'], textposition='bottom center'))
-        
-        for _, row in taylor_df.iterrows():
-            y_val = row['Std'] * np.sin(np.arccos(row['R']))
-            fig_taylor.add_trace(go.Scatter(x=[row['Std']], y=[y_val], mode='markers+text', marker=dict(size=12, color=row['Color'], symbol=row['Symbol'], line=dict(width=2, color=row['Color']), opacity=1.0), name=row['Product'], text=[f"{row['Product'][:10]}"], textposition='top center', textfont=dict(size=12, color='#000000'), hovertemplate=f"Product: {row['Product']}<br>R: {row['R']:.3f}<br>Std: {row['Std']:.3f}<br>RMSD: {row['RMSD']:.3f}<extra></extra>"))
-        
-        fig_taylor.update_layout(
-            height=600,
-            xaxis=dict(title=dict(text='Normalized Standard Deviation', font=dict(size=14, color='#000000')), range=[0, max_std], zeroline=True, zerolinecolor='#000000', zerolinewidth=1.5, showgrid=True, gridcolor=grid_color, gridwidth=1, showline=True, linecolor='#000000', linewidth=1.5, ticks='outside', tickcolor='#000000', tickwidth=1.5, showticklabels=True, tickfont=dict(size=12, color='#000000')),
-            yaxis=dict(title=dict(text='Normalized Standard Deviation', font=dict(size=14, color='#000000')), range=[0, max_std], zeroline=True, zerolinecolor='#000000', zerolinewidth=1.5, showgrid=True, gridcolor=grid_color, gridwidth=1, showline=True, linecolor='#000000', linewidth=1.5, ticks='outside', tickcolor='#000000', tickwidth=1.5, showticklabels=True, tickfont=dict(size=12, color='#000000'), scaleanchor="x", scaleratio=1),
-            legend=dict(orientation="v", yanchor="top", y=1, xanchor="left", x=1.05, font=dict(size=12, color='#000000'), bgcolor='rgba(255,255,255,0.95)', bordercolor='#000000', borderwidth=1),
-            showlegend=True, plot_bgcolor='rgba(255,255,255,1)', paper_bgcolor='rgba(255,255,255,1)', margin=dict(l=80, r=40, t=80, b=80)
-        )
-        fig_taylor.add_annotation(x=max_std * 0.85, y=max_std * 0.5, text="Correlation", showarrow=False, font=dict(size=12, color='#000000'), textangle=-30)
-        fig_taylor.add_annotation(x=1, y=-0.1, text="Reference", showarrow=False, font=dict(size=12, color='#000000'))
-        
-        st.plotly_chart(fig_taylor, use_container_width=True)
-    else:
-        st.info("⚠️ Insufficient data to render Taylor Diagram.")
-    
-    st.info("💡 **Note on Advanced Diagnostics:** Spatial decorrelation variograms and Leave-One-Station-Out (LOSO) cross-validation metrics are computationally intensive. They have been pre-computed and are documented in the thesis appendix to prove the absence of spatial memorization.")
+    # ======================================================================
+    # 4. UNIFIED TAYLOR DIAGRAM — transparent, clean, ALL models auto-detected
+    # ======================================================================
+    st.markdown("#### 📐 4. Unified Taylor Diagram (all ML architectures)")
+    st.caption("Radial = normalized σ, azimuth = correlation, dashed arcs = centered RMSD. Star = perfect reference.")
 
+    # Auto-detect per-model columns (empty until Track B runs → then every model appears)
+    model_cols = [c for c in df_ml.columns if c.startswith('P_corr_')]
+    def pretty(col): return col.split('P_corr_',1)[1].replace('_',' ').replace('MLP','MLP')
 
+    # Build evaluation frame = valid_ml + per-model cols
+    eval_df = valid_ml.copy()
+    for mc in model_cols:
+        if mc not in eval_df.columns and mc in df_ml.columns:
+            eval_df[mc] = df_ml[mc]
+
+    obs = eval_df['Gauge_Observed']; obs_std = float(np.std(obs))
+    raw_defs = {
+        'precip_chirps': ('CHIRPS','circle-open','#1f77b4'),
+        'precip_persiann': ('PERSIANN-CDR','square-open','#ff7f0e'),
+        'precip_era5_land': ('ERA5-Land','diamond-open','#2ca02c'),
+        'P_merged_hier': ('Raw TCA','triangle-down-open','#9467bd'),
+    }
+    model_symbols = ['x','cross','dot','square','triangle-up','pentagon','hexagon','star-triangle-up']
+
+    taylor_rows = []
+    for col,(lab,sym,c) in raw_defs.items():
+        if col in eval_df.columns:
+            e = eval_df[col].dropna(); o = eval_df.loc[e.index,'Gauge_Observed']
+            if len(e)>=10 and np.std(e)>0:
+                taylor_rows.append({'Product':lab,'R':float(np.corrcoef(o,e)[0,1]),
+                                    'Std':float(np.std(e)/obs_std),'Color':c,'Symbol':sym})
+    # best model
+    e = eval_df['P_corrected'].dropna(); o = eval_df.loc[e.index,'Gauge_Observed']
+    if len(e)>=10:
+        taylor_rows.append({'Product':f'ML: {best_model}','R':float(np.corrcoef(o,e)[0,1]),
+                            'Std':float(np.std(e)/obs_std),'Color':'#d62728','Symbol':'star'})
+    # every per-model column (Track B)
+    for i,mc in enumerate([c for c in eval_df.columns if c.startswith('P_corr_')]):
+        e = eval_df[mc].dropna(); o = eval_df.loc[e.index,'Gauge_Observed']
+        if len(e)>=10 and np.std(e)>0:
+            taylor_rows.append({'Product':pretty(mc),'R':float(np.corrcoef(o,e)[0,1]),
+                                'Std':float(np.std(e)/obs_std),
+                                'Color':px.colors.qualitative.Plotly[i%len(px.colors.qualitative.Plotly)],
+                                'Symbol':model_symbols[i%len(model_symbols)]})
+    td = pd.DataFrame(taylor_rows)
+
+    fig = go.Figure()
+    max_std = (max(td['Std']) if not td.empty else 1.5)*1.2
+    th = np.linspace(0,np.pi/2,120)
+    # RMSD arcs
+    for rv in [0.5,1.0,1.5]:
+        if rv < max_std*1.5:
+            xa = 1+rv*np.cos(np.pi-th); ya = rv*np.sin(np.pi-th)
+            m = (xa>=0)&(xa<=max_std)&(ya>=0)&(ya<=max_std)
+            fig.add_trace(go.Scatter(x=xa[m],y=ya[m],mode='lines',showlegend=False,
+                                     line=dict(color='rgba(0,100,0,0.6)',dash='dash',width=1.2)))
+            lt=np.pi/4
+            fig.add_annotation(x=1+rv*np.cos(np.pi-lt),y=rv*np.sin(np.pi-lt),text=f'{rv}',
+                               showarrow=False,font=dict(size=9,color='rgba(0,100,0,0.8)'))
+    # correlation rays
+    for r_val in [0.5,0.7,0.8,0.9,0.95,0.99]:
+        a=np.arccos(r_val)
+        fig.add_trace(go.Scatter(x=[0,max_std*np.cos(a)],y=[0,max_std*np.sin(a)],mode='lines',
+                                 showlegend=False,line=dict(color='rgba(47,79,79,0.5)',dash='dash',width=1)))
+        fig.add_annotation(x=max_std*0.95*np.cos(a),y=max_std*0.95*np.sin(a),text=f'{r_val}',
+                           showarrow=False,font=dict(size=9,color='white'),textangle=np.degrees(a)-90)
+    # std arcs
+    for sv in [0.5,1.0,1.5]:
+        if sv<=max_std:
+            fig.add_trace(go.Scatter(x=sv*np.cos(th),y=sv*np.sin(th),mode='lines',showlegend=False,
+                                     line=dict(color='rgba(75,0,130,0.5)',dash='dot',width=1)))
+    # reference star
+    fig.add_trace(go.Scatter(x=[1],y=[0],mode='markers',name='Reference (perfect)',
+                             marker=dict(size=15,color='red',symbol='star')))
+    # points with FANNED labels to kill overlap
+    pos_cycle = ['top center','bottom center','right','left','top center','bottom center','right','left']
+    for i,row in td.iterrows():
+        yv = row['Std']*np.sin(np.arccos(row['R']))
+        fig.add_trace(go.Scatter(x=[row['Std']],y=[yv],mode='markers+text',name=row['Product'],
+                                 marker=dict(size=11,color=row['Color'],symbol=row['Symbol'],
+                                             line=dict(width=2,color=row['Color'])),
+                                 text=[row['Product']],
+                                 textposition=pos_cycle[i%len(pos_cycle)],
+                                 textfont=dict(size=9,color=row['Color'])))
+    # CLEAN LAYOUT: transparent, no spines, no duplicate reference text
+    fig.update_layout(
+        height=650, plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)',
+        font=dict(color='white'),
+        xaxis=dict(title='Normalized Standard Deviation',range=[0,max_std],
+                   showline=False,zeroline=False,showgrid=True,gridcolor='rgba(255,255,255,0.12)',
+                   tickfont=dict(size=11)),
+        yaxis=dict(title='Normalized Standard Deviation',range=[0,max_std],
+                   showline=False,zeroline=False,showgrid=True,gridcolor='rgba(255,255,255,0.12)',
+                   scaleanchor='x',scaleratio=1,tickfont=dict(size=11)),
+        legend=dict(orientation='v',x=1.02,y=1,bgcolor='rgba(0,0,0,0.4)',
+                    font=dict(size=10,color='white')))
+    st.plotly_chart(fig, use_container_width=True)
+    
 # ==============================================================================
 # TAB 4: EXPLAINABLE AI (xAI)
 # ==============================================================================
