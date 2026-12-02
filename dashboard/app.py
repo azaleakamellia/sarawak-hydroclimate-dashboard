@@ -853,103 +853,126 @@ with tab_ml:
     st.markdown("---")
 
     # ======================================================================
-    # 4. UNIFIED TAYLOR DIAGRAM — transparent, clean, ALL models auto-detected
+    # 4. UNIFIED TAYLOR DIAGRAM — transparent, clean, auto-detects all models
     # ======================================================================
     st.markdown("#### 📐 4. Unified Taylor Diagram (all ML architectures)")
-    st.caption("Radial = normalized σ, azimuth = correlation, dashed arcs = centered RMSD. Star = perfect reference.")
+    st.caption("Radial = normalized σ, azimuth = correlation, dashed arcs = centered RMSD. Star = perfect reference. "
+               "Per-model points appear automatically once Track B writes `P_corr_*` columns.")
 
     # Auto-detect per-model columns (empty until Track B runs → then every model appears)
     model_cols = [c for c in df_ml.columns if c.startswith('P_corr_')]
-    def pretty(col): return col.split('P_corr_',1)[1].replace('_',' ').replace('MLP','MLP')
+    def pretty(col): return col.split('P_corr_', 1)[1].replace('_', ' ')
 
-    # Build evaluation frame = valid_ml + per-model cols
     eval_df = valid_ml.copy()
     for mc in model_cols:
-        if mc not in eval_df.columns and mc in df_ml.columns:
+        if mc in df_ml.columns:
             eval_df[mc] = df_ml[mc]
 
-    obs = eval_df['Gauge_Observed']; obs_std = float(np.std(obs))
-    raw_defs = {
-        'precip_chirps': ('CHIRPS','circle-open','#1f77b4'),
-        'precip_persiann': ('PERSIANN-CDR','square-open','#ff7f0e'),
-        'precip_era5_land': ('ERA5-Land','diamond-open','#2ca02c'),
-        'P_merged_hier': ('Raw TCA','triangle-down-open','#9467bd'),
-    }
-    model_symbols = ['x','cross','dot','square','triangle-up','pentagon','hexagon','star-triangle-up']
+    obs = eval_df['Gauge_Observed']
+    obs_std = float(np.std(obs))
+    if obs_std == 0:
+        st.info("⚠️ Gauge std is 0 — cannot build Taylor diagram.")
+    else:
+        raw_defs = {
+            'precip_chirps':    ('CHIRPS',        'circle-open',       '#1f77b4'),
+            'precip_persiann':  ('PERSIANN-CDR',  'square-open',       '#ff7f0e'),
+            'precip_era5_land': ('ERA5-Land',     'diamond-open',      '#2ca02c'),
+            'P_merged_hier':    ('Raw TCA',       'triangle-down-open','#9467bd'),
+        }
+        # Only guaranteed-valid two-word textpositions (fixes the ValueError)
+        pos_cycle = ['top center', 'bottom center', 'middle right', 'middle left',
+                     'top left', 'bottom right', 'top right', 'bottom left']
+        model_symbols = ['x', 'cross', 'dot', 'square', 'triangle-up',
+                         'pentagon', 'hexagon', 'star-triangle-up']
 
-    taylor_rows = []
-    for col,(lab,sym,c) in raw_defs.items():
-        if col in eval_df.columns:
-            e = eval_df[col].dropna(); o = eval_df.loc[e.index,'Gauge_Observed']
-            if len(e)>=10 and np.std(e)>0:
-                taylor_rows.append({'Product':lab,'R':float(np.corrcoef(o,e)[0,1]),
-                                    'Std':float(np.std(e)/obs_std),'Color':c,'Symbol':sym})
-    # best model
-    e = eval_df['P_corrected'].dropna(); o = eval_df.loc[e.index,'Gauge_Observed']
-    if len(e)>=10:
-        taylor_rows.append({'Product':f'ML: {best_model}','R':float(np.corrcoef(o,e)[0,1]),
-                            'Std':float(np.std(e)/obs_std),'Color':'#d62728','Symbol':'star'})
-    # every per-model column (Track B)
-    for i,mc in enumerate([c for c in eval_df.columns if c.startswith('P_corr_')]):
-        e = eval_df[mc].dropna(); o = eval_df.loc[e.index,'Gauge_Observed']
-        if len(e)>=10 and np.std(e)>0:
-            taylor_rows.append({'Product':pretty(mc),'R':float(np.corrcoef(o,e)[0,1]),
-                                'Std':float(np.std(e)/obs_std),
-                                'Color':px.colors.qualitative.Plotly[i%len(px.colors.qualitative.Plotly)],
-                                'Symbol':model_symbols[i%len(model_symbols)]})
-    td = pd.DataFrame(taylor_rows)
+        def add_point(label, series, color, symbol):
+            e = series.dropna()
+            o = eval_df.loc[e.index, 'Gauge_Observed']
+            if len(e) < 10 or float(np.std(e)) == 0:
+                return
+            rr = float(np.corrcoef(o, e)[0, 1])
+            rr = max(-1.0, min(1.0, rr))          # clip for arccos safety
+            std_norm = float(np.std(e) / obs_std)
+            taylor_rows.append({'Product': str(label), 'R': rr,
+                                'Std': std_norm, 'Color': str(color),
+                                'Symbol': str(symbol)})
 
-    fig = go.Figure()
-    max_std = (max(td['Std']) if not td.empty else 1.5)*1.2
-    th = np.linspace(0,np.pi/2,120)
-    # RMSD arcs
-    for rv in [0.5,1.0,1.5]:
-        if rv < max_std*1.5:
-            xa = 1+rv*np.cos(np.pi-th); ya = rv*np.sin(np.pi-th)
-            m = (xa>=0)&(xa<=max_std)&(ya>=0)&(ya<=max_std)
-            fig.add_trace(go.Scatter(x=xa[m],y=ya[m],mode='lines',showlegend=False,
-                                     line=dict(color='rgba(0,100,0,0.6)',dash='dash',width=1.2)))
-            lt=np.pi/4
-            fig.add_annotation(x=1+rv*np.cos(np.pi-lt),y=rv*np.sin(np.pi-lt),text=f'{rv}',
-                               showarrow=False,font=dict(size=9,color='rgba(0,100,0,0.8)'))
-    # correlation rays
-    for r_val in [0.5,0.7,0.8,0.9,0.95,0.99]:
-        a=np.arccos(r_val)
-        fig.add_trace(go.Scatter(x=[0,max_std*np.cos(a)],y=[0,max_std*np.sin(a)],mode='lines',
-                                 showlegend=False,line=dict(color='rgba(47,79,79,0.5)',dash='dash',width=1)))
-        fig.add_annotation(x=max_std*0.95*np.cos(a),y=max_std*0.95*np.sin(a),text=f'{r_val}',
-                           showarrow=False,font=dict(size=9,color='white'),textangle=np.degrees(a)-90)
-    # std arcs
-    for sv in [0.5,1.0,1.5]:
-        if sv<=max_std:
-            fig.add_trace(go.Scatter(x=sv*np.cos(th),y=sv*np.sin(th),mode='lines',showlegend=False,
-                                     line=dict(color='rgba(75,0,130,0.5)',dash='dot',width=1)))
-    # reference star
-    fig.add_trace(go.Scatter(x=[1],y=[0],mode='markers',name='Reference (perfect)',
-                             marker=dict(size=15,color='red',symbol='star')))
-    # points with FANNED labels to kill overlap
-    pos_cycle = ['top center','bottom center','right','left','top center','bottom center','right','left']
-    for i,row in td.iterrows():
-        yv = row['Std']*np.sin(np.arccos(row['R']))
-        fig.add_trace(go.Scatter(x=[row['Std']],y=[yv],mode='markers+text',name=row['Product'],
-                                 marker=dict(size=11,color=row['Color'],symbol=row['Symbol'],
-                                             line=dict(width=2,color=row['Color'])),
-                                 text=[row['Product']],
-                                 textposition=pos_cycle[i%len(pos_cycle)],
-                                 textfont=dict(size=9,color=row['Color'])))
-    # CLEAN LAYOUT: transparent, no spines, no duplicate reference text
-    fig.update_layout(
-        height=650, plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)',
-        font=dict(color='white'),
-        xaxis=dict(title='Normalized Standard Deviation',range=[0,max_std],
-                   showline=False,zeroline=False,showgrid=True,gridcolor='rgba(255,255,255,0.12)',
-                   tickfont=dict(size=11)),
-        yaxis=dict(title='Normalized Standard Deviation',range=[0,max_std],
-                   showline=False,zeroline=False,showgrid=True,gridcolor='rgba(255,255,255,0.12)',
-                   scaleanchor='x',scaleratio=1,tickfont=dict(size=11)),
-        legend=dict(orientation='v',x=1.02,y=1,bgcolor='rgba(0,0,0,0.4)',
-                    font=dict(size=10,color='white')))
-    st.plotly_chart(fig, use_container_width=True)
+        taylor_rows = []
+        for col, (lab, sym, c) in raw_defs.items():
+            if col in eval_df.columns:
+                add_point(lab, eval_df[col], c, sym)
+        add_point(f'ML: {best_model}', eval_df['P_corrected'], '#d62728', 'star')
+        for i, mc in enumerate(model_cols):
+            add_point(pretty(mc), eval_df[mc],
+                      px.colors.qualitative.Plotly[i % len(px.colors.qualitative.Plotly)],
+                      model_symbols[i % len(model_symbols)])
+
+        td = pd.DataFrame(taylor_rows)
+
+        if td.empty:
+            st.info("⚠️ No products qualified for the Taylor diagram.")
+        else:
+            fig_t = go.Figure()
+            max_std = (float(td['Std'].max()) if not td.empty else 1.5) * 1.2
+            th = np.linspace(0, np.pi / 2, 120)
+
+            for rv in [0.5, 1.0, 1.5]:
+                if rv < max_std * 1.5:
+                    xa = 1 + rv * np.cos(np.pi - th)
+                    ya = rv * np.sin(np.pi - th)
+                    m = (xa >= 0) & (xa <= max_std) & (ya >= 0) & (ya <= max_std)
+                    fig_t.add_trace(go.Scatter(x=xa[m], y=ya[m], mode='lines',
+                        showlegend=False,
+                        line=dict(color='rgba(0,100,0,0.6)', dash='dash', width=1.2)))
+                    lt = np.pi / 4
+                    fig_t.add_annotation(x=1 + rv * np.cos(np.pi - lt),
+                        y=rv * np.sin(np.pi - lt), text=f'{rv}', showarrow=False,
+                        font=dict(size=9, color='rgba(0,100,0,0.8)'))
+
+            for r_val in [0.5, 0.7, 0.8, 0.9, 0.95, 0.99]:
+                a = np.arccos(r_val)
+                fig_t.add_trace(go.Scatter(
+                    x=[0, max_std * np.cos(a)], y=[0, max_std * np.sin(a)],
+                    mode='lines', showlegend=False,
+                    line=dict(color='rgba(120,120,120,0.45)', dash='dash', width=1)))
+                fig_t.add_annotation(x=max_std * 0.95 * np.cos(a),
+                    y=max_std * 0.95 * np.sin(a), text=f'{r_val}', showarrow=False,
+                    font=dict(size=9, color='white'), textangle=np.degrees(a) - 90)
+
+            for sv in [0.5, 1.0, 1.5]:
+                if sv <= max_std:
+                    fig_t.add_trace(go.Scatter(
+                        x=sv * np.cos(th), y=sv * np.sin(th), mode='lines',
+                        showlegend=False,
+                        line=dict(color='rgba(75,0,130,0.5)', dash='dot', width=1)))
+
+            fig_t.add_trace(go.Scatter(x=[1], y=[0], mode='markers',
+                name='Reference (perfect)',
+                marker=dict(size=15, color='red', symbol='star')))
+
+            for i, row in td.iterrows():
+                yv = row['Std'] * np.sin(np.arccos(row['R']))
+                fig_t.add_trace(go.Scatter(
+                    x=[row['Std']], y=[yv], mode='markers+text', name=row['Product'],
+                    marker=dict(size=11, color=row['Color'], symbol=row['Symbol'],
+                                line=dict(width=2, color=row['Color'])),
+                    text=[row['Product']],
+                    textposition=pos_cycle[i % len(pos_cycle)],
+                    textfont=dict(size=9, color=row['Color'])))
+
+            fig_t.update_layout(
+                height=650, plot_bgcolor='rgba(0,0,0,0)', paper_bgcolor='rgba(0,0,0,0)',
+                font=dict(color='white'),
+                xaxis=dict(title='Normalized Standard Deviation', range=[0, max_std],
+                           showline=False, zeroline=False, showgrid=True,
+                           gridcolor='rgba(255,255,255,0.12)', tickfont=dict(size=11)),
+                yaxis=dict(title='Normalized Standard Deviation', range=[0, max_std],
+                           showline=False, zeroline=False, showgrid=True,
+                           gridcolor='rgba(255,255,255,0.12)',
+                           scaleanchor='x', scaleratio=1, tickfont=dict(size=11)),
+                legend=dict(orientation='v', x=1.02, y=1,
+                            bgcolor='rgba(0,0,0,0.4)', font=dict(size=10, color='white')))
+            st.plotly_chart(fig_t, use_container_width=True)
     
 # ==============================================================================
 # TAB 4: EXPLAINABLE AI (xAI)
