@@ -97,11 +97,83 @@ tab_data, tab_tca, tab_ml, tab_drought = st.tabs([
 ])
 
 # ==============================================================================
+# GLOBAL SIDEBAR STATION SELECTOR
+# ==============================================================================
+st.sidebar.markdown("### 🌍 Global Station Controller")
+st.sidebar.caption("Select a station to sync across all tabs")
+
+# Initialize session state if not exists
+if 'global_station_id' not in st.session_state:
+    all_stations_list = sorted(df['station_id'].unique())
+    st.session_state.global_station_id = all_stations_list[0] if all_stations_list else None
+
+# Create station name map for display
+global_name_map = (
+    df.drop_duplicates('station_id')
+      .set_index('station_id')['station_name']
+      .fillna('Unknown')
+      .to_dict()
+)
+
+# Sidebar selector
+selected_global_station = st.sidebar.selectbox(
+    "Select Station:",
+    options=sorted(df['station_id'].unique()),
+    format_func=lambda x: f"{global_name_map.get(x, 'Unknown')} ({x})",
+    index=sorted(df['station_id'].unique()).index(st.session_state.global_station_id) 
+          if st.session_state.global_station_id in sorted(df['station_id'].unique()) else 0
+)
+
+# Update session state
+st.session_state.global_station_id = selected_global_station
+
+st.sidebar.markdown("---")
+
+# ==============================================================================
 # TAB 1: DATA CHARACTERISTICS & PEER ANALYSIS
 # ==============================================================================
 with tab_data:
     st.markdown("### 📊 Raw Data Characteristics & Peer Analysis")
     st.write("Comprehensive statistical overview of the hydroclimatic datasets, comparing Satellite Precipitation Estimates (SPEs) against in-situ gauge observations across spatial and temporal dimensions.")
+
+    total_stations = df['station_id'].nunique()
+    date_range_str = f"{df['date'].min().strftime('%b %Y')} - {df['date'].max().strftime('%b %Y')}"
+    total_records = len(df)
+    gauge_completeness = (df['Gauge_Observed'].notna().sum() / total_records * 100) if 'Gauge_Observed' in df.columns else 0
+    
+    # ==============================================================================
+    # EXECUTIVE SUMMARY
+    # ==============================================================================
+    st.markdown("### 📊 Executive Summary")
+    st.caption("Key metrics at a glance for the Sarawak hydroclimatic dataset")
+    
+    # Calculate best ML model name
+    ml_parquet_path = project_root / "outputs" / "processed" / "sarawak_ML_corrected.parquet"
+    ml_leaderboard_path = project_root / "outputs" / "processed" / "ml_leaderboard.csv"
+    
+    if ml_leaderboard_path.exists():
+        leaderboard_temp = pd.read_csv(ml_leaderboard_path)
+        if not leaderboard_temp.empty and 'Composite_Score' in leaderboard_temp.columns:
+            best_model_temp = leaderboard_temp.sort_values('Composite_Score', ascending=False).iloc[0]['ML_Model']
+        else:
+            best_model_temp = 'N/A'
+    else:
+        best_model_temp = 'N/A'
+    
+    col_exec1, col_exec2, col_exec3, col_exec4 = st.columns(4)
+    with col_exec1:
+        st.metric("📍 Total Stations", total_stations)
+    with col_exec2:
+        st.metric("🤖 Best ML Model", best_model_temp)
+    with col_exec3:
+        st.metric("📅 Data Period", date_range_str)
+    with col_exec4:
+        st.metric("✅ Gauge Completeness", f"{gauge_completeness:.1f}%")
+    
+    st.markdown("---")
+    
+    st.markdown("### 📊 Raw Data Characteristics & Peer Analysis")
+    st.write("Comprehensive statistical overview...")   
     
     st.info("📍 **Scientific Note on Spatial Collocation:** All satellite data is extracted using *Native-Pixel Collocation*. The value assigned to each gauge station is the exact native grid cell value containing the station's coordinates. **No bilinear or nearest-neighbor interpolation is applied**, preserving the raw physical integrity and preventing artificial smoothing of each sensor's footprint.")
     st.markdown("---")
@@ -109,11 +181,7 @@ with tab_data:
     # 1. High-Level Dataset Summary
     st.markdown("#### 📈 Dataset Overview")
     col_sum1, col_sum2, col_sum3, col_sum4 = st.columns(4)
-    total_stations = df['station_id'].nunique()
-    date_range_str = f"{df['date'].min().strftime('%b %Y')} - {df['date'].max().strftime('%b %Y')}"
-    total_records = len(df)
-    gauge_completeness = (df['Gauge_Observed'].notna().sum() / total_records * 100) if 'Gauge_Observed' in df.columns else 0
-    
+
     with col_sum1: st.metric("Total Stations", total_stations)
     with col_sum2: st.metric("Temporal Coverage", date_range_str)
     with col_sum3: st.metric("Total Records", f"{total_records:,}")
@@ -370,10 +438,10 @@ with tab_data:
 
             fig_box = px.box(
                 df_box,
-                y='Station_Display',
-                x='Precipitation (mm)',
+                x ='Station_Display',
+                y ='Precipitation (mm)',
                 color='Data Source',
-                orientation='h',
+                orientation='v',
                 color_discrete_map={
                     'In-Situ Gauge (Truth)': '#d62728',
                     'Raw CHIRPS': '#1f77b4',
@@ -390,16 +458,16 @@ with tab_data:
                 line=dict(width=1.5)
             )
             fig_box.update_layout(
-                yaxis_title="Station",
-                xaxis_title="Monthly Precipitation (mm)",
+                xaxis_title="Station",
+                yaxis_title="Monthly Precipitation (mm)",
                 hovermode="closest",
-                yaxis=dict(tickfont=dict(size=11)),
+                xaxis=dict(tickfont=dict(size=10), tickangle=-45),
                 legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
             )
             st.plotly_chart(fig_box, use_container_width=True)
 
-            if len(selected_station_ids) * len(selected_box_sources) > 60:
-                st.caption("💡 Tip: for the cleanest read, keep stations × sources under ~60 boxes.")
+            # if len(selected_station_ids) * len(selected_box_sources) > 60:
+            #     st.caption("💡 Tip: for the cleanest read, keep stations × sources under ~60 boxes.")
 
         st.markdown("---")
 
