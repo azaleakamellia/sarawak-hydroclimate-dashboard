@@ -87,15 +87,13 @@ with st.spinner("Loading TCA-Fused Parquet Data..."):
     gc.collect()
 
 # ==============================================================================
-# TAB SETUP (6 TABS — Hydroclimate Explorer removed)
+# TAB SETUP (4 Tabs: Data, TCA, ML, Drought)
 # ==============================================================================
-tab_data, tab_tca, tab_ml, tab_xai, tab_drought, tab_future = st.tabs([
+tab_data, tab_tca, tab_ml, tab_drought = st.tabs([
     "📊 Data Characteristics",
     "📐 TCA Weight Analysis", 
-    "🤖 ML Model Evaluation", 
-    "🧠 Explainable AI (xAI)", 
-    "🌵 Drought Event Analysis",
-    "🔮 Future Drought Risk Projection"
+    "🤖 ML Model Evaluation & xAI", 
+    "🌵 Drought Event Analysis"
 ])
 
 # ==============================================================================
@@ -973,11 +971,7 @@ with tab_ml:
                 legend=dict(orientation='v', x=1.02, y=1,
                             bgcolor='rgba(0,0,0,0.4)', font=dict(size=10, color='white')))
             st.plotly_chart(fig_t, use_container_width=True)
-    
-# ==============================================================================
-# TAB 4: EXPLAINABLE AI (xAI)
-# ==============================================================================
-with tab_xai:
+
     st.markdown("### 🧠 Explainable AI: Decoding the Bias Correction")
     xai_dir = project_root / "outputs" / "processed"
     available_models = [f.stem.replace("shap_importance_", "").replace("_", " ") for f in xai_dir.glob("shap_importance_*.csv")]
@@ -1012,6 +1006,44 @@ with tab_xai:
             st.plotly_chart(fig_bee, use_container_width=True)
 
 
+# ==============================================================================
+# TAB 4: EXPLAINABLE AI (xAI) -- Removing this section and merging it into the ML tab for better flow
+# ==============================================================================
+# with tab_xai:
+#     st.markdown("### 🧠 Explainable AI: Decoding the Bias Correction")
+#     xai_dir = project_root / "outputs" / "processed"
+#     available_models = [f.stem.replace("shap_importance_", "").replace("_", " ") for f in xai_dir.glob("shap_importance_*.csv")]
+    
+#     if not available_models:
+#         st.error("⚠️ No xAI data found.")
+#         st.stop()
+
+#     selected_models = st.multiselect("Choose up to 3 ML models to analyze:", options=available_models, default=[available_models[0]], max_selections=3)
+#     if not selected_models: st.stop()
+
+#     cols = st.columns(len(selected_models))
+#     for col, model_name in zip(cols, selected_models):
+#         with col:
+#             safe_name = model_name.replace(" ", "_")
+#             imp_csv = xai_dir / f"shap_importance_{safe_name}.csv"
+#             bee_csv = xai_dir / f"shap_beeswarm_data_{safe_name}.csv"
+            
+#             if not imp_csv.exists() or not bee_csv.exists(): continue
+                
+#             imp_df = pd.read_csv(imp_csv)
+#             bee_df = pd.read_csv(bee_csv)
+            
+#             st.markdown(f"### 🤖 {model_name}")
+#             fig_imp = px.bar(imp_df, x='Mean |SHAP|', y='Feature', orientation='h', color='Feature', color_discrete_sequence=px.colors.qualitative.Bold)
+#             fig_imp.update_layout(height=250, showlegend=False, margin=dict(l=0, r=0, t=20, b=20))
+#             st.plotly_chart(fig_imp, use_container_width=True)
+            
+#             fig_bee = px.scatter(bee_df, x='SHAP Value', y='Feature', color='Feature Value', color_continuous_scale='RdBu_r', opacity=0.5, height=250)
+#             fig_bee.add_vline(x=0, line_dash="dash", line_color="gray")
+#             fig_bee.update_layout(margin=dict(l=0, r=0, t=20, b=20))
+#             st.plotly_chart(fig_bee, use_container_width=True) 
+
+            
 # ==============================================================================
 # TAB 5: DROUGHT EVENT ANALYSIS
 # ==============================================================================
@@ -1103,84 +1135,84 @@ with tab_drought:
 # ==============================================================================
 # TAB 6: FUTURE DROUGHT RISK PROJECTION (CMIP6)
 # ==============================================================================
-with tab_future:
-    st.markdown("### 🔮 Future Drought Risk Projection (CMIP6)")
-    st.info("🔬 **Academic Standard Note:** Return periods represent the annual probability of exceedance. Under climate change, historical baselines no longer predict future risks (non-stationarity).")
+# with tab_future:
+#     st.markdown("### 🔮 Future Drought Risk Projection (CMIP6)")
+#     st.info("🔬 **Academic Standard Note:** Return periods represent the annual probability of exceedance. Under climate change, historical baselines no longer predict future risks (non-stationarity).")
     
-    future_events_csv = project_root / "outputs" / "processed" / "future_drought_events_corrected.csv"
-    if not future_events_csv.exists():
-        st.error("⚠️ Future drought data not found. Please run the CMIP6 correction pipeline.")
-        st.stop()
+#     future_events_csv = project_root / "outputs" / "processed" / "future_drought_events_corrected.csv"
+#     if not future_events_csv.exists():
+#         st.error("⚠️ Future drought data not found. Please run the CMIP6 correction pipeline.")
+#         st.stop()
 
-    future_df = pd.read_csv(future_events_csv)
-    future_df['onset'] = pd.to_datetime(future_df['onset'])
-    future_df['termination'] = pd.to_datetime(future_df['termination'])
-    future_df['station_id'] = future_df['station_id'].astype(str)
+#     future_df = pd.read_csv(future_events_csv)
+#     future_df['onset'] = pd.to_datetime(future_df['onset'])
+#     future_df['termination'] = pd.to_datetime(future_df['termination'])
+#     future_df['station_id'] = future_df['station_id'].astype(str)
     
-    df_full = pd.read_parquet(project_root / "outputs" / "processed" / "sarawak_ML_corrected.parquet")
-    hist_df = pd.read_csv(project_root / "outputs" / "processed" / "drought_events_summary.csv")
-    hist_df['station_id'] = hist_df['station_id'].astype(str)
+#     df_full = pd.read_parquet(project_root / "outputs" / "processed" / "sarawak_ML_corrected.parquet")
+#     hist_df = pd.read_csv(project_root / "outputs" / "processed" / "drought_events_summary.csv")
+#     hist_df['station_id'] = hist_df['station_id'].astype(str)
 
-    col_f1, col_f2 = st.columns([1, 3])
-    with col_f1:
-        stations_with_events = future_df[['station_id', 'station_name']].drop_duplicates()
-        station_map = dict(zip(stations_with_events['station_id'], stations_with_events['station_name']))
-        display_options = [f"{name} ({sid})" for sid, name in station_map.items()]
-        selected_display = st.selectbox("Select Station:", options=sorted(display_options))
-        selected_station_id = selected_display.split('(')[-1].strip(')')
+#     col_f1, col_f2 = st.columns([1, 3])
+#     with col_f1:
+#         stations_with_events = future_df[['station_id', 'station_name']].drop_duplicates()
+#         station_map = dict(zip(stations_with_events['station_id'], stations_with_events['station_name']))
+#         display_options = [f"{name} ({sid})" for sid, name in station_map.items()]
+#         selected_display = st.selectbox("Select Station:", options=sorted(display_options))
+#         selected_station_id = selected_display.split('(')[-1].strip(')')
         
-        stn_meta = df_full[df_full['station_id'] == selected_station_id].iloc[0]
-        st.markdown(f"##### 📍 {stn_meta['station_name']}")
-        st.metric("Elevation", f"{stn_meta['elev_m']:.1f} m")
+#         stn_meta = df_full[df_full['station_id'] == selected_station_id].iloc[0]
+#         st.markdown(f"##### 📍 {stn_meta['station_name']}")
+#         st.metric("Elevation", f"{stn_meta['elev_m']:.1f} m")
 
-    with col_f2:
-        map_df = pd.DataFrame({'lat': [stn_meta['lat']], 'lon': [stn_meta['lon']], 'station': [selected_display]})
-        st.pydeck_chart(pdk.Deck(map_style='road', initial_view_state=pdk.ViewState(latitude=stn_meta['lat'], longitude=stn_meta['lon'], zoom=10), layers=[pdk.Layer("ScatterplotLayer", data=map_df, get_position="[lon, lat]", get_color="[255, 50, 50, 255]", get_radius=2000)], tooltip={"html": f"<b>Station:</b> {selected_display}"}, height=150))
+#     with col_f2:
+#         map_df = pd.DataFrame({'lat': [stn_meta['lat']], 'lon': [stn_meta['lon']], 'station': [selected_display]})
+#         st.pydeck_chart(pdk.Deck(map_style='road', initial_view_state=pdk.ViewState(latitude=stn_meta['lat'], longitude=stn_meta['lon'], zoom=10), layers=[pdk.Layer("ScatterplotLayer", data=map_df, get_position="[lon, lat]", get_color="[255, 50, 50, 255]", get_radius=2000)], tooltip={"html": f"<b>Station:</b> {selected_display}"}, height=150))
 
-    col_f3, col_f4, col_f5 = st.columns(3)
-    with col_f3: selected_model = st.selectbox("Select GCM Model:", options=sorted(future_df['model'].dropna().unique()))
-    with col_f4: selected_scenario = st.selectbox("Select SSP Scenario:", options=sorted(future_df['scenario'].dropna().unique()))
-    with col_f5:
-        valid_timeframes = ['near', 'far'] if selected_scenario != 'historical' else ['historical']
-        selected_timeframe = st.selectbox("Select Timeframe:", options=valid_timeframes, index=0)
+#     col_f3, col_f4, col_f5 = st.columns(3)
+#     with col_f3: selected_model = st.selectbox("Select GCM Model:", options=sorted(future_df['model'].dropna().unique()))
+#     with col_f4: selected_scenario = st.selectbox("Select SSP Scenario:", options=sorted(future_df['scenario'].dropna().unique()))
+#     with col_f5:
+#         valid_timeframes = ['near', 'far'] if selected_scenario != 'historical' else ['historical']
+#         selected_timeframe = st.selectbox("Select Timeframe:", options=valid_timeframes, index=0)
 
-    future_stn = future_df[(future_df['station_id'] == selected_station_id) & (future_df['model'] == selected_model) & (future_df['scenario'] == selected_scenario) & (future_df['timeframe'] == selected_timeframe)].copy()
-    hist_stn = hist_df[hist_df['station_id'] == selected_station_id].copy()
+#     future_stn = future_df[(future_df['station_id'] == selected_station_id) & (future_df['model'] == selected_model) & (future_df['scenario'] == selected_scenario) & (future_df['timeframe'] == selected_timeframe)].copy()
+#     hist_stn = hist_df[hist_df['station_id'] == selected_station_id].copy()
 
-    if future_stn.empty:
-        st.warning(f"⚠️ No drought events projected for this combination.")
-    else:
-        st.markdown("#### 📉 Return Period Shift: Historical vs. Future")
-        cat_order = ['Moderate', 'Severe', 'Extreme']
-        hist_agg = hist_stn[hist_stn['category'].isin(cat_order)].groupby('category')['return_period_years'].median().reset_index()
-        hist_agg['period'] = 'Historical Baseline'
-        fut_agg = future_stn[future_stn['category'].isin(cat_order)].groupby('category')['return_period_years'].median().reset_index()
-        fut_agg['period'] = f'Future ({selected_timeframe})'
+#     if future_stn.empty:
+#         st.warning(f"⚠️ No drought events projected for this combination.")
+#     else:
+#         st.markdown("#### 📉 Return Period Shift: Historical vs. Future")
+#         cat_order = ['Moderate', 'Severe', 'Extreme']
+#         hist_agg = hist_stn[hist_stn['category'].isin(cat_order)].groupby('category')['return_period_years'].median().reset_index()
+#         hist_agg['period'] = 'Historical Baseline'
+#         fut_agg = future_stn[future_stn['category'].isin(cat_order)].groupby('category')['return_period_years'].median().reset_index()
+#         fut_agg['period'] = f'Future ({selected_timeframe})'
         
-        comp_df = pd.concat([hist_agg, fut_agg], ignore_index=True)
-        for cat in cat_order:
-            if cat not in comp_df['category'].values:
-                comp_df = pd.concat([comp_df, pd.DataFrame({'category': [cat], 'return_period_years': [np.nan], 'period': ['Historical Baseline']}), pd.DataFrame({'category': [cat], 'return_period_years': [np.nan], 'period': [f'Future ({selected_timeframe})']})])
+#         comp_df = pd.concat([hist_agg, fut_agg], ignore_index=True)
+#         for cat in cat_order:
+#             if cat not in comp_df['category'].values:
+#                 comp_df = pd.concat([comp_df, pd.DataFrame({'category': [cat], 'return_period_years': [np.nan], 'period': ['Historical Baseline']}), pd.DataFrame({'category': [cat], 'return_period_years': [np.nan], 'period': [f'Future ({selected_timeframe})']})])
         
-        comp_df = comp_df.dropna(subset=['return_period_years'])
-        if not comp_df.empty:
-            fig_rp = px.bar(comp_df, x='category', y='return_period_years', color='period', barmode='group', text='return_period_years', category_orders={'category': cat_order}, color_discrete_map={'Historical Baseline': '#1f77b4', f'Future ({selected_timeframe})': '#d62728'}, height=400)
-            fig_rp.update_traces(texttemplate='%{text:.1f} yrs', textposition='outside')
-            st.plotly_chart(fig_rp, use_container_width=True)
+#         comp_df = comp_df.dropna(subset=['return_period_years'])
+#         if not comp_df.empty:
+#             fig_rp = px.bar(comp_df, x='category', y='return_period_years', color='period', barmode='group', text='return_period_years', category_orders={'category': cat_order}, color_discrete_map={'Historical Baseline': '#1f77b4', f'Future ({selected_timeframe})': '#d62728'}, height=400)
+#             fig_rp.update_traces(texttemplate='%{text:.1f} yrs', textposition='outside')
+#             st.plotly_chart(fig_rp, use_container_width=True)
 
-        st.markdown("#### 📅 Projected Drought Risk Timeline")
-        future_stn_sorted = future_stn.sort_values('onset')
-        future_stn_sorted['start_date'] = future_stn_sorted['onset'].dt.strftime('%Y-%m')
-        future_stn_sorted['end_date'] = future_stn_sorted['termination'].dt.strftime('%Y-%m')
-        color_map = {'Moderate': '#fdae61', 'Severe': '#d7191c', 'Extreme': '#7f0000'}
-        future_stn_sorted['color'] = future_stn_sorted['category'].map(color_map)
+#         st.markdown("#### 📅 Projected Drought Risk Timeline")
+#         future_stn_sorted = future_stn.sort_values('onset')
+#         future_stn_sorted['start_date'] = future_stn_sorted['onset'].dt.strftime('%Y-%m')
+#         future_stn_sorted['end_date'] = future_stn_sorted['termination'].dt.strftime('%Y-%m')
+#         color_map = {'Moderate': '#fdae61', 'Severe': '#d7191c', 'Extreme': '#7f0000'}
+#         future_stn_sorted['color'] = future_stn_sorted['category'].map(color_map)
         
-        fig_gantt = go.Figure()
-        added_categories = set()
-        for i, row in future_stn_sorted.iterrows():
-            show_legend = row['category'] not in added_categories
-            if show_legend: added_categories.add(row['category'])
-            fig_gantt.add_trace(go.Scatter(x=[row['start_date'], row['end_date']], y=[row['category'], row['category']], mode='lines', line=dict(color=row['color'], width=25), name=row['category'], hovertemplate=f"<b>{row['category']} Drought</b><br>Start: {row['start_date']}<br>End: {row['end_date']}<br>Return Period: 1-in-{row['return_period_years']:.1f} years<extra></extra>", showlegend=show_legend))
+#         fig_gantt = go.Figure()
+#         added_categories = set()
+#         for i, row in future_stn_sorted.iterrows():
+#             show_legend = row['category'] not in added_categories
+#             if show_legend: added_categories.add(row['category'])
+#             fig_gantt.add_trace(go.Scatter(x=[row['start_date'], row['end_date']], y=[row['category'], row['category']], mode='lines', line=dict(color=row['color'], width=25), name=row['category'], hovertemplate=f"<b>{row['category']} Drought</b><br>Start: {row['start_date']}<br>End: {row['end_date']}<br>Return Period: 1-in-{row['return_period_years']:.1f} years<extra></extra>", showlegend=show_legend))
             
-        fig_gantt.update_layout(height=300, yaxis={'categoryorder': 'array', 'categoryarray': ['Extreme', 'Severe', 'Moderate']}, legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
-        st.plotly_chart(fig_gantt, use_container_width=True)
+#         fig_gantt.update_layout(height=300, yaxis={'categoryorder': 'array', 'categoryarray': ['Extreme', 'Severe', 'Moderate']}, legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1))
+#         st.plotly_chart(fig_gantt, use_container_width=True)
